@@ -1,274 +1,168 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Metro Dash: body-controlled runner</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>Room Runner AR</title>
 <style>
-*{box-sizing:border-box;margin:0;padding:0}
-body{overflow:hidden;background:linear-gradient(#3aa7ff,#ffd9a0 60%,#ff9d76);height:100vh;font-family:system-ui,sans-serif;color:#fff;touch-action:none}
-canvas#g{position:fixed;inset:0}
-.pill{background:#14213dcc;border-radius:12px;padding:6px 12px;font-weight:700}
-#hud{position:fixed;top:calc(8px + env(safe-area-inset-top));left:8px;right:8px;display:flex;gap:6px;flex-wrap:wrap}
-#pv{position:fixed;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));width:min(38vw,240px);border:3px solid #fff;border-radius:12px;background:#000}
-#acts{position:fixed;left:8px;bottom:calc(8px + env(safe-area-inset-bottom));display:grid;gap:4px;font-size:13px}
-#acts b{background:#14213daa;border-radius:8px;padding:4px 10px}#acts b.on{background:#ffd60a;color:#14213d}
-#menu{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#14213d99;text-align:center;padding:20px}
-#card{max-width:440px;background:#14213d;border:3px solid #ffd60a;border-radius:20px;padding:22px}
-h1{font-size:40px;font-weight:900;color:#ffd60a}p{margin:10px 0;line-height:1.5}
-button{font:800 16px system-ui;border:0;border-radius:12px;padding:12px 18px;margin:5px;background:#ffd60a;color:#14213d;cursor:pointer}
-#v{position:fixed;width:2px;height:2px;opacity:.01;pointer-events:none}
-#pv{z-index:5}#menu.setup{align-items:flex-start;background:#14213d55;padding-top:calc(50px + env(safe-area-inset-top))}
-#hud button{margin:0;padding:6px 12px;font-size:14px}[hidden]{display:none!important}
-#msg{position:fixed;top:22%;width:100%;text-align:center;font:900 26px system-ui;text-shadow:0 2px 6px #000;pointer-events:none;padding:0 12px}
+:root{--ink:#101a33;--paper:#fff;--hi:#ffd21f;--stop:#ff4b3e}
+*{box-sizing:border-box;margin:0;-webkit-user-select:none;user-select:none}
+html,body{height:100%;overflow:hidden;background:var(--ink);color:var(--paper);font:600 16px "Avenir Next",system-ui,sans-serif;touch-action:none}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#hud{position:fixed;left:14px;right:14px;top:calc(env(safe-area-inset-top) + 8px);display:flex;justify-content:space-between;text-shadow:0 1px 4px #000;font-size:20px}
+#act{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 20px);text-align:center;font-size:26px;text-shadow:0 1px 5px #000}
+#flash{position:fixed;inset:0;background:var(--stop);opacity:0;pointer-events:none;transition:opacity .3s}
+#menu{position:fixed;inset:0;background:#101a33e6;padding:calc(env(safe-area-inset-top) + 24px) 24px 24px;overflow:auto}
+h1{font-size:34px;color:var(--hi);margin-bottom:12px}
+p{margin:0 0 12px;line-height:1.45;font-weight:500}
+label{display:block;margin:14px 0}input{width:100%}
+button{display:block;width:100%;padding:16px;margin-top:10px;border:0;border-radius:12px;font:inherit;font-size:18px;background:var(--hi);color:var(--ink)}
+button+button{background:var(--paper)}
 </style></head><body>
-<canvas id="g"></canvas>
-<div id="hud"><span class="pill" id="sc"></span><span class="pill" id="pw" hidden></span><button id="pa" hidden>Pause</button><button id="tr" hidden></button></div>
-<div id="msg"></div>
-<div id="acts"><b id="LEFT">LEFT</b><b id="RIGHT">RIGHT</b><b id="JUMP">JUMP</b><b id="CROUCH">CROUCH</b></div>
-<canvas id="pv" width="320" height="240" hidden></canvas>
-<div id="menu"><div id="card">
-<h1 id="ttl">Metro Dash</h1>
-<p id="txt">Stand 2–3 m from the camera so your head to knees are visible. Step or lean to change lanes, jump to jump, squat to slide. Clear the space around you first.</p>
-<button id="go" hidden>START GAME</button><button id="cam">Allow camera and set up</button><button id="key">Play with keyboard</button>
-<p style="font-size:13px;opacity:.8">Keys: arrows or WASD, P pause, C recalibrate. Camera mode: hold both hands above your head to restart.</p>
-</div></div>
-<video id="v" playsinline muted autoplay></video>
-<script>addEventListener("error",e=>{const t=document.getElementById("txt");t.textContent="A game file did not load. Check your internet and reload. "+(e.message||"");document.getElementById("menu").style.display="flex"},true)</script>
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="gl"></canvas>
+<div id="flash"></div>
+<div id="hud"><span id="score"></span><span id="lane"></span><span id="lives"></span></div>
+<div id="act"></div>
+<div id="menu">
+<h1 id="title">Room Runner</h1>
+<p id="msg">Stand at one end of a clear room. Hold the phone upright against your chest, camera facing the far wall.</p>
+<p>Lean left or right to change lane. Hop to jump. Dip your knees a little to duck. Yellow: jump. Blue: duck. Red: change lane.</p>
+<p>Clear the floor around you and hold the phone with both hands. Turn on portrait lock.</p>
+<label>Jump and duck sensitivity <input id="sens" type="range" min="0.6" max="1.8" step="0.1" value="1"></label>
+<button id="play">Play</button><button id="practice">Practice (no crashes)</button>
+</div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
 const $=id=>document.getElementById(id);
-// the MediaPipe wasm code calls a global dbg() that it never defines
-window.dbg=(...a)=>console.debug(...a);
-// DETECT-START
-function makeDetector(){
- let samples=[],base=null,s=null,lane=0,crouch=false,jumpArmed=true,crouchArmed=true,lastJ=-1e9,lastC=-1e9;
- return{
-  reset(){samples=[];base=null;s=null;lane=0;crouch=false;jumpArmed=crouchArmed=true},
-  // lm: 33 landmarks, w/h: video size, t: ms
-  update(lm,w,h,t){
-   const ok=i=>lm&&lm[i]&&(lm[i].visibility??1)>.5;
-   if(!lm||![11,12,23,24].every(ok))return{status:'lost',lane,crouch:false};
-   const mid=(a,b)=>({x:(lm[a].x+lm[b].x)/2*w,y:(lm[a].y+lm[b].y)/2*h});
-   const sh=mid(11,12),hp=mid(23,24);
-   const raw={x:w-(sh.x+hp.x)/2,sy:sh.y,hy:hp.y,T:hp.y-sh.y,
-    thigh:ok(25)&&ok(26)?mid(25,26).y-hp.y:null};
-   if(s)for(const k in raw)if(raw[k]!=null&&s[k]!=null)raw[k]=s[k]*.3+raw[k]*.7;
-   s=raw;
-   if(!base){
-    samples.push(raw);
-    // restart calibration if the player is still moving
-    if(Math.abs(raw.hy-samples[0].hy)>raw.T*.12||Math.abs(raw.x-samples[0].x)>raw.T*.2)samples=[raw];
-    if(samples.length>=30){base={};for(const k in raw){const a=samples.map(q=>q[k]).filter(v=>v!=null);base[k]=a.length>15?a.reduce((p,q)=>p+q)/a.length:null}}
-    return{status:'calibrating',progress:samples.length/30,lane:0,crouch:false};
-   }
-   const T=base.T,dx=(s.x-base.x)/T,drop=(s.hy-base.hy)/T,rise=-drop,shRise=(base.sy-s.sy)/T;
-   // hysteresis: enter a side lane at .45 torso lengths, leave below .28
-   if(lane===0){if(dx<-.45)lane=-1;else if(dx>.45)lane=1}
-   else if(dx*lane<.28)lane=0;
-   let jump=false;
-   if(rise<.07)jumpArmed=true;
-   if(jumpArmed&&!crouch&&rise>.16&&shRise>.16&&t-lastJ>700&&t-lastC>400){jump=true;jumpArmed=false;lastJ=t}
-   const upright=s.T>T*.72;
-   const bent=s.thigh==null||base.thigh==null||s.thigh<base.thigh*.85;
-   if(drop<.14){crouchArmed=true;if(crouch){crouch=false;lastC=t}}
-   else if(crouchArmed&&drop>.27&&shRise<-.2&&upright&&bent&&t-lastJ>550){crouch=true;crouchArmed=false}
-   // slowly follow small camera-distance drift while standing still
-   if(Math.abs(drop)<.08&&lane===0){for(const k of['hy','sy','T'])base[k]+=(s[k]-base[k])*.005}
-   const hands=ok(15)&&ok(16)&&lm[15].y<lm[0].y&&lm[16].y<lm[0].y;
-   return{status:'ok',lane,jump,crouch,hands,dx};
-  }
- };
-}
-// DETECT-END
-const det=makeDetector();
-let AC;
-function beep(f,d=.1,type='square',to=f,vol=.08){if(!AC)return;const o=AC.createOscillator(),g=AC.createGain(),n=AC.currentTime;o.type=type;o.frequency.setValueAtTime(f,n);o.frequency.exponentialRampToValueAtTime(to,n+d);g.gain.setValueAtTime(vol,n);g.gain.exponentialRampToValueAtTime(.001,n+d);o.connect(g).connect(AC.destination);o.start();o.stop(n+d)}
+const LANE=.75, EYE=1.3, FAR=-12;
+let renderer,scene,camera,state='menu',practice=false,obs=[],score=0,lives=3,speed,nextSpawn,last,calibEnd;
+let yaw=0,yaw0=0,pitch=0,roll=0,lane=0,action='',actionStart=0,lockUntil=0,filt=0,low=0,gotMotion=false,gotTilt=false;
+let best=0;try{best=+localStorage.getItem('rr-best')||0}catch(e){}
 
-const R=new THREE.WebGLRenderer({canvas:$('g'),antialias:true,alpha:true});
-R.setPixelRatio(Math.min(devicePixelRatio,1.5));
-const S=new THREE.Scene(),C=new THREE.PerspectiveCamera(62,1,.1,200);
-S.fog=new THREE.Fog(0xffc9a0,45,110);
-S.add(new THREE.HemisphereLight(0xffffff,0x55446a,.9));
-const sun=new THREE.DirectionalLight(0xfff1c9,.7);sun.position.set(6,12,5);S.add(sun);
-function fit(){R.setSize(innerWidth,innerHeight);C.aspect=innerWidth/innerHeight;C.fov=C.aspect<1?78:60;C.updateProjectionMatrix()}
-onresize=fit;fit();
-const mats={},M=c=>mats[c]||(mats[c]=new THREE.MeshLambertMaterial({color:c}));
-const BG=new THREE.BoxGeometry(1,1,1);
-function box(w,h,d,c,x=0,y=0,z=0,p=S){const m=new THREE.Mesh(BG,M(c));m.scale.set(w,h,d);m.position.set(x,y,z);p.add(m);return m}
-box(8,.2,200,0x6b5b73,0,-.1,-80);box(40,.1,200,0x58b368,0,-.3,-80);
-for(const l of[-2.2,0,2.2])for(const r of[-.65,.65])box(.1,.08,200,0xd9dde8,l+r,.04,-80);
-const scroll=[];
-for(let i=0;i<50;i++)scroll.push(box(7,.05,.35,0x8a5a44,0,.01,-i*2.4));
-const cols=[0xff6b6b,0x4ecdc4,0xffd166,0x9b5de5,0xf78c6b,0x4895ef];
-for(let i=0;i<30;i++){const g=new THREE.Group(),h=4+Math.random()*9;box(4,h,6,cols[i%6],0,h/2,0,g);
- for(let y=1.2;y<h-1;y+=1.8)box(4.1,.8,4.5,0xfff3b0,0,y,0,g);
- g.position.set((i%2?1:-1)*(8+Math.random()*3),0,-Math.floor(i/2)*8);S.add(g);scroll.push(g)}
+const q=new THREE.Quaternion(),e=new THREE.Euler(),fix=new THREE.Quaternion(-Math.SQRT1_2,0,0,Math.SQRT1_2),R=Math.PI/180;
+function onTilt(ev){
+  if(ev.beta===null)return; gotTilt=true;
+  e.set(ev.beta*R,ev.alpha*R,-ev.gamma*R,'YXZ');
+  q.setFromEuler(e).multiply(fix); e.setFromQuaternion(q,'YXZ');
+  pitch=e.x; yaw=e.y; roll=e.z;
+}
+function onMotion(ev){
+  const a=ev.acceleration,g=ev.accelerationIncludingGravity;
+  if(!a||!g||a.x===null)return; gotMotion=true;
+  const x=g.x-a.x,y=g.y-a.y,z=g.z-a.z,m=Math.hypot(x,y,z)||1;
+  filt=filt*.5+(a.x*x+a.y*y+a.z*z)/m*.5;           // upward acceleration
+  const t=performance.now(),s=+$('sens').value;
+  if(t<lockUntil)return;
+  if(filt>4.5/s && (action!=='duck'||t-actionStart<500)){action='jump';actionStart=t;lockUntil=t+1000;low=0;return}
+  if(filt<-1.7/s){low=low||t; if(t-low>70&&!action){action='duck';actionStart=t}}
+  else low=0;
+}
 
-const P=new THREE.Group(),body=new THREE.Group();P.add(body);S.add(P);
-const ball=(r,c,y,p)=>{const m=new THREE.Mesh(new THREE.SphereGeometry(r,16,12),M(c));m.position.y=y;p.add(m);return m};
-box(.7,.75,.4,0xff4d6d,0,1.25,0,body);box(.5,.55,.25,0x14213d,0,1.3,.3,body);
-ball(.3,0xf1c27d,1.93,body);ball(.31,0x14213d,2.03,body).scale.y=.6;
-function limb(x,y,len,c,end){const g=new THREE.Group();g.position.set(x,y,0);box(.22,len,.24,c,0,-len/2,0,g);box(.26,.18,.34,end,0,-len,-.04,g);body.add(g);return g}
-const legs=[limb(-.2,.9,.8,0x3a506b,0xffffff),limb(.2,.9,.8,0x3a506b,0xffffff)],arms=[limb(-.48,1.57,.7,0xff4d6d,0xf1c27d),limb(.48,1.57,.7,0xff4d6d,0xf1c27d)];
-const bubble=new THREE.Mesh(new THREE.SphereGeometry(1.25,16,12),new THREE.MeshBasicMaterial({color:0x66e0ff,transparent:true,opacity:.25}));bubble.position.y=1.1;P.add(bubble);
-
-P.visible=false;S.add(C);
-const hand=[-1,1].map(side=>{const g=new THREE.Group();box(.12,.12,.6,0xff4d6d,0,0,0,g);box(.15,.14,.17,0xf1c27d,0,0,-.37,g);g.rotation.set(.35,side*.2,0);C.add(g);return g});
-let eye=1.9,lean=0;
-const coinG=new THREE.CylinderGeometry(.35,.35,.1,18);coinG.rotateX(Math.PI/2);
-let items=[],parts=[],st='menu',camMode=false,tracked=true,lane=0,py=0,vy=0,slideT=0,hold=false,speed,dist,score,coins,next,fx,clock=0,handsT=0,overAt=0,calibrating=false;
-let high=0;try{high=+localStorage.getItem('metroHi')||0}catch(e){}
-const X=l=>l*2.2;
-function add(type,l,z){const g=new THREE.Group();
- if(type==='low'){box(1.8,.25,.3,0xff3b30,0,.75,0,g);box(1.8,.2,.3,0xffffff,0,.45,0,g);for(const x of[-.8,.8])box(.15,.9,.2,0x444455,x,.45,0,g)}
- else if(type==='high'){box(2,1.3,.35,0xffb703,0,2.05,0,g);box(2,.15,.4,0x14213d,0,1.45,0,g);for(const x of[-1,1])box(.12,2.7,.12,0x444455,x,1.35,0,g)}
- else if(type==='train'){const c=cols[Math.random()*6|0];box(1.95,2.6,8,c,0,1.5,0,g);box(2,.6,7.2,0xbde0fe,0,2,0,g);box(1.4,.8,.1,0x14213d,0,2,4.01,g);for(const x of[-.55,.55])box(.3,.2,.1,0xfff3b0,x,.8,4.05,g)}
- else{const m=new THREE.Mesh(type==='coin'?coinG:new THREE.OctahedronGeometry(.5),M({coin:0xffd60a,magnet:0xff2d95,shield:0x2ec4ff,double:0x70e000}[type]));m.position.y=1;g.add(m)}
- g.position.set(X(l),0,z);S.add(g);items.push({type,g,l})}
-function spawn(z){
- const free=(Math.random()*3|0)-1,k=Math.random();
- for(const l of[-1,0,1]){
-  if(l===free){if(k<.3)add(Math.random()<.5?'low':'high',l,z)}
-  else if(Math.random()<.75)add(['train','low','high'][Math.random()*3|0],l,z);
- }
- for(let i=0;i<5;i++)add('coin',free,z+7+i*1.5);
- if(Math.random()<.14)add(['magnet','shield','double'][Math.random()*3|0],free,z+15.5);
-}
-function burst(p,c,n=8){for(let i=0;i<n;i++){const m=box(.14,.14,.14,c,p.x,p.y,p.z);parts.push({m,t:.6,v:new THREE.Vector3((Math.random()-.5)*7,Math.random()*6,(Math.random()-.5)*7)})}}
-function start(){
- items.forEach(i=>S.remove(i.g));items=[];speed=11;dist=score=coins=0;next=30;fx={magnet:0,shield:0,double:0};lane=0;py=vy=slideT=0;hold=false;st='run';$('menu').style.display='none';
-}
-function over(){st='over';$('cam').hidden=false;overAt=performance.now();beep(300,.6,'sawtooth',50,.2);burst(new THREE.Vector3(P.position.x,1.2,-3),0xff4d6d,25);
- const s=Math.floor(score);if(s>high){high=s;try{localStorage.setItem('metroHi',s)}catch(e){}}
- $('ttl').textContent='Game over';$('txt').textContent=`Score ${s}. Distance ${dist|0} m. Coins ${coins}. Best ${high}.`;
- $('cam').textContent=camMode?'Restart':'Play with camera';$('key').textContent=camMode?'Switch to keyboard':'Restart';$('menu').style.display='flex'}
-function flash(id){$(id).classList.add('on');setTimeout(()=>$(id).classList.remove('on'),300)}
-function jump(){flash('JUMP');if(st==='run'&&py===0){vy=9.5;slideT=0;beep(300,.18,'square',700)}}
-function slide(){flash('CROUCH');if(st==='run'){slideT=.75;if(py>0)vy=-12;beep(220,.2,'sawtooth',90)}}
-function setLane(l){l=Math.max(-1,Math.min(1,l));if(l===lane)return;flash(l<lane?'LEFT':'RIGHT');lane=l;beep(500,.06,'sine',800)}
-onkeydown=e=>{const k=e.key.toLowerCase();
- if(k==='arrowleft'||k==='a')setLane(lane-1);else if(k==='arrowright'||k==='d')setLane(lane+1);
- else if(k==='arrowup'||k==='w'||k===' ')jump();else if(k==='arrowdown'||k==='s')slide();
- else if(k==='p')st=st==='run'?'pause':st==='pause'?'run':st;
- else if(k==='c')det.reset();
- else if(k==='enter'&&st==='over')start();
- else return;e.preventDefault()};
-
-const V=$('v'),pv=$('pv'),x2=pv.getContext('2d');
-const MP='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
-const MODEL='https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
-let landmarker,setup=false,busy=false,cd=0;
-const say=t=>$('txt').textContent=t;
-const audio=()=>{AC=AC||new(window.AudioContext||window.webkitAudioContext)();AC.resume()};
-const limit=(p,what)=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no(new Error(what+' timed out')),45000))]);
-function begin(){setup=false;handsT=0;start();st='count';cd=5;$('go').hidden=true;$('menu').classList.remove('setup')}
-function onPose(lm){
- const w=pv.width,h=pv.height=Math.round(w*V.videoHeight/V.videoWidth);
- x2.save();x2.translate(w,0);x2.scale(-1,1);x2.drawImage(V,0,0,w,h);
- if(lm){x2.strokeStyle='#ffd60a';x2.lineWidth=3;for(const[a,b]of[[11,12],[11,23],[12,24],[23,24],[23,25],[24,26],[25,27],[26,28],[11,13],[13,15],[12,14],[14,16]]){x2.beginPath();x2.moveTo(lm[a].x*w,lm[a].y*h);x2.lineTo(lm[b].x*w,lm[b].y*h);x2.stroke()}}
- x2.restore();
- const o=det.update(lm,V.videoWidth,V.videoHeight,performance.now());
- tracked=o.status!=='lost';calibrating=o.status==='calibrating';
- if(setup){say(!tracked?'Prop the phone upright and step back until your shoulders and hips are visible.':calibrating?`Stand still. Calibrating ${Math.round(o.progress*100)}%`:'Body tracking works. Try a step, then press START GAME or raise both hands.');$('go').hidden=o.status!=='ok'}
- if(o.status!=='ok'){hold=false;return}
- lean=Math.max(-1,Math.min(1,o.dx));setLane(o.lane);if(o.jump)jump();
- if(o.crouch&&!hold)slide();hold=o.crouch;
- $('CROUCH').classList.toggle('on',hold);$('LEFT').classList.toggle('on',o.lane<0);$('RIGHT').classList.toggle('on',o.lane>0);
- const wait=st==='over'?performance.now()-overAt>1500:setup;
- if(wait&&o.hands){handsT=handsT||performance.now();if(performance.now()-handsT>900)begin()}else handsT=0;
-}
-let lastVideo=-1,lastDetect=0;
-function detect(t){
- requestAnimationFrame(detect);
- if(!camMode||V.currentTime===lastVideo||t-lastDetect<40)return;
- lastVideo=V.currentTime;lastDetect=t;
- try{onPose(landmarker.detectForVideo(V,t).landmarks[0])}catch(e){camMode=false;st=st==='run'?'pause':st;$('menu').style.display='flex';say('Body tracking stopped. Reload the page. '+e.message)}
-}
-async function startCamera(){
- if(busy)return;busy=true;$('cam').hidden=true;$('key').hidden=true;
- try{
-  if(!navigator.mediaDevices)throw{name:'Insecure'};
-  say('Waiting for camera permission. Tap Allow.');
-  V.muted=true;V.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});
-  await V.play();
-  say('Loading body tracking. The first time can take a while.');
-  const{PoseLandmarker,FilesetResolver}=await limit(import(MP+'/vision_bundle.mjs'),'Tracking library');
-  const files=await limit(FilesetResolver.forVisionTasks(MP+'/wasm'),'Tracking engine');
-  const make=delegate=>limit(PoseLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL,delegate},runningMode:'VIDEO',numPoses:1}),'Pose model');
-  const ios=/iPhone|iPad/.test(navigator.userAgent);
-  landmarker=await make(ios?'CPU':'GPU').catch(()=>make('CPU'));
-  camMode=setup=calibrating=true;pv.hidden=false;$('key').hidden=false;det.reset();$('menu').classList.add('setup');
-  requestAnimationFrame(detect);
- }catch(e){
-  V.srcObject&&V.srcObject.getTracks().forEach(t=>t.stop());$('cam').hidden=false;$('key').hidden=false;
-  say({NotAllowedError:'Camera permission was blocked. Open this page in Safari or Chrome, allow the camera, then try again.',NotFoundError:'No camera was found.',NotReadableError:'Another app is using the camera. Close it and try again.',Insecure:'The camera needs an https address.'}[e.name]||'Body tracking did not load: '+e.message+'. Check your internet and try again.');
- }
- busy=false;
-}
-$('go').onclick=()=>{audio();begin()};
-$('cam').onclick=()=>{audio();if(!landmarker)return startCamera();V.srcObject.getTracks().forEach(t=>t.enabled=true);V.play();camMode=true;pv.hidden=false;begin()};
-$('key').onclick=()=>{audio();camMode=setup=false;tracked=true;calibrating=false;pv.hidden=true;if(V.srcObject)V.srcObject.getTracks().forEach(t=>t.enabled=false);$('go').hidden=true;$('menu').classList.remove('setup');start()};
-$('pa').onclick=()=>{st=st==='pause'?'run':'pause'};
-$('tr').onclick=()=>det.reset();
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&(st==='run'||st==='count'))st='pause'});
-let last=performance.now();
-function frame(t){
- requestAnimationFrame(frame);
- const dt=Math.min((t-last)/1000,.05);last=t;
- if(st==='count'&&!(camMode&&(!tracked||calibrating))){cd-=dt;if(cd<=0)st='run'}
- $('msg').textContent=setup||st==='over'?'':camMode&&!tracked?'Step back into view':camMode&&calibrating?'Stand still…':st==='count'?'Get into position: '+Math.ceil(cd):st==='pause'?'Paused':'';
- $('pa').hidden=!['run','pause'].includes(st);$('pa').textContent=st==='pause'?'Resume':'Pause';
- $('tr').hidden=!camMode;$('tr').textContent=!tracked?'Tracking lost':calibrating?'Calibrating':'Tracking OK ↻';
- const run=st==='run'&&!(camMode&&(!tracked||calibrating));
- if(run){
-  clock+=dt;speed=Math.min(24,speed+dt*.18);const d=speed*dt;dist+=d;score+=d*(fx.double>0?2:1);next-=d;
-  if(next<=0){spawn(-85);next=Math.max(21,speed*1.8)}
-  for(const k in fx)fx[k]=Math.max(0,fx[k]-dt);
-  for(const o of scroll){o.position.z+=d;if(o.position.z>10)o.position.z-=120}
-  vy-=26*dt;py=Math.max(0,py+vy*dt);if(py===0)vy=0;
-  if(!hold)slideT-=dt;
-  P.position.x+=(X(lane)-P.position.x)*Math.min(1,dt*14);
-  const sliding=(slideT>0||hold)&&py<.2;
-  for(const it of items){
-   const g=it.g,p=g.position;p.z+=d;
-   const dx=Math.abs(p.x-P.position.x);
-   if(!['low','high','train'].includes(it.type)){
-    g.rotation.y+=dt*5;
-    if(fx.magnet>0&&it.type==='coin'&&p.z>-12){p.x+=(P.position.x-p.x)*dt*10;p.z+=d*.5}
-    if(Math.abs(p.z)<.8&&dx<1&&(Math.abs(py)<1.7||fx.magnet>0)){
-     it.dead=true;burst(p.clone().set(p.x,.8+py,-2),0xffd60a,5);
-     if(it.type==='coin'){coins++;score+=fx.double>0?20:10;beep(990,.12,'square',1500,.05)}
-     else{fx[it.type]=8;beep(400,.4,'triangle',1600,.15)}
+async function start(isPractice){
+  practice=isPractice;
+  try{
+    // iOS: both requests must start directly from the tap
+    const asks=[window.DeviceMotionEvent,window.DeviceOrientationEvent]
+      .filter(E=>E&&E.requestPermission).map(E=>E.requestPermission());
+    if((await Promise.all(asks)).some(r=>r!=='granted'))throw new Error('Motion access was denied. Close the tab, reopen it and tap Allow.');
+    addEventListener('devicemotion',onMotion); addEventListener('deviceorientation',onTilt);
+    if(!$('cam').srcObject){
+      $('cam').srcObject=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}});
     }
-   }else{
-    const half=it.type==='train'?4.3:.45;
-    if(!it.dead&&Math.abs(p.z)<half&&dx<1.2&&(it.type==='train'||it.type==='low'&&py<.85||it.type==='high'&&!sliding)){
-     if(fx.shield>0){fx.shield=0;it.dead=true;burst(new THREE.Vector3(P.position.x,1,-3),0x2ec4ff,20);beep(150,.3,'sawtooth',60,.15)}
-     else{over();break}
-    }
-   }
-  }
-  items=items.filter(i=>{if(i.dead||i.g.position.z>14){S.remove(i.g);return false}return true});
-  const sw=Math.sin(clock*speed*.9),air=py>0;
-  P.position.y=py;
-  body.rotation.x=sliding?1.2:-.08;body.position.y=sliding?.35:air?0:Math.abs(sw)*.09;body.position.z=sliding?-.5:0;
-  legs.forEach((l,i)=>l.rotation.x=sliding?.3:air?1-i*.5:sw*(i?-1:1));
-  arms.forEach((a,i)=>a.rotation.x=sliding?-.8:air?2.4:sw*(i?1:-1));
- }
- for(const q of parts){q.t-=dt;q.v.y-=15*dt;q.m.position.addScaledVector(q.v,dt);if(q.t<=0)S.remove(q.m)}
- parts=parts.filter(q=>q.t>0);
- bubble.visible=fx&&fx.shield>0;
-  const low=(slideT>0||hold)&&py<.2;
- eye+=((low?.85:1.9)-eye)*Math.min(1,dt*14);
- const bob=run&&!low&&py===0?Math.abs(Math.sin(clock*speed*.45))*.08:0;
- const ex=P.position.x+(camMode?lean*.3:0),ey=eye+py+bob;
- C.position.set(ex,ey,.3);C.lookAt(ex,ey-.45,-10);
- C.rotation.z=(P.position.x-X(lane))*.025;
- hand.forEach((g,i)=>{const side=i?1:-1,sw=Math.sin(clock*9)*side;
-  g.position.set(side*Math.min(.6,.62*C.aspect),-.55+sw*.07+(py>0?.2:0),-1.05+sw*.12)});
- $('sc').textContent=`Score ${score|0||0} · ${dist|0||0} m · Coins ${coins||0} · Best ${high}`;
- const on=fx?Object.keys(fx).filter(k=>fx[k]>0).map(k=>`${k} ${Math.ceil(fx[k])}s`):[];
- $('pw').textContent=on.join(', ');$('pw').hidden=!on.length;
- R.render(S,C);
+    await $('cam').play();
+  }catch(err){$('msg').textContent='Could not start: '+err.message+' Open this page over https in Safari and allow camera and motion.';return}
+  obs.forEach(o=>scene.remove(o.g)); obs=[];
+  score=0;lives=3;speed=2.6;lane=0;action='';
+  $('menu').hidden=true; state='calib'; calibEnd=performance.now()+3500;
+  try{navigator.wakeLock&&navigator.wakeLock.request('screen').catch(()=>{})}catch(e){}
 }
-requestAnimationFrame(frame);
+$('play').onclick=()=>start(false); $('practice').onclick=()=>start(true);
+
+function box(g,w,h,d,color,x,y){
+  const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshLambertMaterial({color}));
+  m.position.set(x,y,0); g.add(m);
+  m.add(new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry),new THREE.LineBasicMaterial({color:0xffffff})));
+}
+function shadow(g,w,x){
+  const s=new THREE.Mesh(new THREE.PlaneGeometry(w,.55),new THREE.MeshBasicMaterial({color:0,transparent:true,opacity:.35}));
+  s.rotation.x=-Math.PI/2; s.position.set(x,.005,0); g.add(s);
+}
+function spawn(){
+  const g=new THREE.Group(),r=Math.random(),o={g,done:false,blocked:[],need:{}};
+  const all=[-1,0,1],pick=()=>all[Math.floor(Math.random()*3)];
+  const low_=(x,w)=>{box(g,w,.35,.2,0xffd21f,x,.18);shadow(g,w,x)};
+  const high=(x,w)=>{box(g,w,.4,.2,0x2f8cff,x,1.35);[-1,1].forEach(k=>box(g,.05,1.15,.05,0x2f8cff,x+k*w/2,.57));shadow(g,w,x)};
+  if(r<.3){ // full width
+    const jump=Math.random()<.5; (jump?low_:high)(0,LANE*3);
+    all.forEach(l=>o.need[l]=jump?'jump':'duck');
+  }else if(r<.65){ // one lane: jump or duck
+    const l=pick(),jump=Math.random()<.5; (jump?low_:high)(l*LANE,LANE*.85); o.need[l]=jump?'jump':'duck';
+  }else{ // walls: never more than two lanes
+    const free=pick(),walls=all.filter(l=>l!==free);
+    if(Math.random()<.5)walls.splice(Math.floor(Math.random()*2),1);
+    walls.forEach(l=>{box(g,LANE*.85,1.6,.3,0xff4b3e,l*LANE,.8);shadow(g,LANE*.85,l*LANE);o.blocked.push(l)});
+  }
+  g.position.z=FAR; scene.add(g); obs.push(o);
+}
+
+function init(){
+  renderer=new THREE.WebGLRenderer({canvas:$('gl'),alpha:true,antialias:true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+  scene=new THREE.Scene(); camera=new THREE.PerspectiveCamera(66,1,.1,50);
+  scene.add(new THREE.HemisphereLight(0xffffff,0x445066,1.1));
+  const resize=()=>{renderer.setSize(innerWidth,innerHeight,false);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()};
+  addEventListener('resize',resize);resize();
+  requestAnimationFrame(loop);
+}
+function end(){
+  state='menu'; const s=Math.floor(score);
+  if(s>best){best=s;try{localStorage.setItem('rr-best',s)}catch(e){}}
+  $('title').textContent='Game over';
+  $('msg').textContent='You ran '+s+' m. Best: '+best+' m.';
+  $('play').textContent='Restart'; $('act').textContent=''; $('menu').hidden=false;
+}
+function loop(t){
+  requestAnimationFrame(loop);
+  const dt=Math.min((t-(last||t))/1000,.05); last=t;
+  if(state==='menu'){renderer.render(scene,camera);return}
+  const now=performance.now();
+  if(action&&now-actionStart>(action==='jump'?850:950))action='';
+  // lean with hysteresis
+  const d=roll/R;
+  if(d>11)lane=-1; else if(d<-11)lane=1; else if(Math.abs(d)<7)lane=0;
+  camera.position.x+=(lane*LANE-camera.position.x)*Math.min(1,dt*12);
+  const lift=action==='jump'?.3:action==='duck'?-.3:0;
+  camera.position.y+=(EYE+lift-camera.position.y)*Math.min(1,dt*10);
+  camera.rotation.set(pitch,yaw-yaw0,roll,'YXZ');
+  $('lane').textContent=[-1,0,1].map(l=>l===lane?'●':'○').join(' ');
+  $('act').textContent=Math.abs(d)>30?'Edge of the track':action==='jump'?'Jump':action==='duck'?'Duck':'';
+  if(state==='calib'){
+    const left=Math.ceil((calibEnd-now)/1000);
+    $('act').textContent='Point at the far wall, stand still: '+left;
+    if(now>=calibEnd){
+      if(!gotMotion||!gotTilt){end();$('title').textContent='No motion data';$('msg').textContent='Your browser sent no sensor readings. Use Safari on the phone and allow Motion and Orientation.';return}
+      yaw0=yaw; action=''; state='run'; nextSpawn=1;
+    }
+  }else{
+    speed=Math.min(6,speed+dt*.04); score+=speed*dt; nextSpawn-=dt;
+    if(nextSpawn<=0){spawn(); nextSpawn=2.1+Math.random()*1.2}
+    for(let i=obs.length-1;i>=0;i--){
+      const o=obs[i]; o.g.position.z+=speed*dt;
+      if(!o.done&&o.g.position.z>=-.5){
+        o.done=true;
+        const hit=o.blocked.includes(lane)||(o.need[lane]&&o.need[lane]!==action);
+        if(hit){
+          $('flash').style.opacity=.6;setTimeout(()=>$('flash').style.opacity=0,200);
+          if(!practice)lives--; o.g.visible=false;
+        }
+      }
+      if(o.g.position.z>.6){scene.remove(o.g);obs.splice(i,1)}
+    }
+    if(lives<=0){end();return}
+  }
+  $('score').textContent=Math.floor(score)+' m';
+  $('lives').textContent=practice?'Practice':'♥'.repeat(lives);
+  renderer.render(scene,camera);
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&state!=='menu')end()});
+init();
 </script></body></html>
