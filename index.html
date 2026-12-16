@@ -24,11 +24,12 @@ button+button{background:var(--paper)}
 <div id="act"></div>
 <div id="menu">
 <h1 id="title">Room Runner</h1>
-<p id="msg">Stand at one end of a clear room. Hold the phone upright against your chest, camera facing the far wall.</p>
-<p>Lean left or right to change lane. Hop to jump. Dip your knees a little to duck. Yellow: jump. Blue: duck. Red: change lane.</p>
-<p>Clear the floor around you and hold the phone with both hands. Turn on portrait lock.</p>
+<p id="msg"><b>Body tracking:</b> stand the phone at waist height with the back camera facing you, mirror the screen to a TV or laptop, and stand 2 to 3 m away with your shoulders and hips in view.</p>
+<p><b>Handheld:</b> no body tracking. Lean, hop and dip while holding the phone.</p>
+<p>Yellow: jump. Blue: duck. Red: change lane.</p>
 <label>Jump and duck sensitivity <input id="sens" type="range" min="0.6" max="1.8" step="0.1" value="1"></label>
-<button id="play">Play</button><button id="practice">Practice (no crashes)</button>
+<label><input id="prac" type="checkbox" style="width:auto"> Practice (no crashes)</label>
+<button id="play">Body tracking (phone on stand)</button><button id="hand">Handheld (motion sensors)</button>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
@@ -57,25 +58,59 @@ function onMotion(ev){
   else low=0;
 }
 
-async function start(isPractice){
-  practice=isPractice;
+const CDN='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+let body=false,pose,marker,base,f,samples=[],seen=0,lastVid=-1,jumpUntil=0,duckUntil=0,hitZ=-.5,side=0;
+async function loadPose(){
+  const v=await import(CDN+'/vision_bundle.mjs');
+  const files=await v.FilesetResolver.forVisionTasks(CDN+'/wasm');
+  const make=delegate=>v.PoseLandmarker.createFromOptions(files,{runningMode:'VIDEO',numPoses:1,baseOptions:{delegate,
+    modelAssetPath:'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task'}});
+  try{pose=await make('GPU')}catch(e){pose=await make('CPU')}
+}
+// Reads the player only. Never touches obstacles or the 3D camera.
+function track(now){
+  const v=$('cam'); if(v.currentTime===lastVid)return; lastVid=v.currentTime;
+  const p=pose.detectForVideo(v,now).landmarks[0];
+  if(!p||[11,12,23,24].some(i=>p[i].visibility<.5))return;
+  seen=now;
+  const A=v.videoWidth/v.videoHeight,s=(p[11].y+p[12].y)/2,h=(p[23].y+p[24].y)/2;
+  const c={x:(p[11].x+p[12].x+p[23].x+p[24].x)/4*A,s,h,t:h-s};
+  if(!f)f=c; else for(const k in c)f[k]+=(c[k]-f[k])*.6;
+  if(state==='calib'){if(calibEnd-now<1500)samples.push({...f});return}
+  const dx=(f.x-base.x)/base.t,ds=(f.s-base.s)/base.t,dh=(f.h-base.h)/base.t,k=+$('sens').value;
+  side=dx;
+  if(dx>.7)lane=-1; else if(dx<-.7)lane=1; else if(Math.abs(dx)<.45)lane=0;
+  if(ds<-.18/k&&dh<-.18/k)jumpUntil=now+600;   // shoulders AND hips rise
+  const m=action==='duck'?.6:1;
+  if(ds>.22*m/k&&dh>.14*m/k)duckUntil=now+250; // shoulders AND hips drop
+  action=now<jumpUntil?'jump':now<duckUntil?'duck':'';
+  if(!action&&Math.abs(ds)<.08){base.s+=(f.s-base.s)*.02;base.h+=(f.h-base.h)*.02}
+}
+async function start(useBody){
+  body=useBody; practice=$('prac').checked;
   try{
     // iOS: both requests must start directly from the tap
-    const asks=[window.DeviceMotionEvent,window.DeviceOrientationEvent]
-      .filter(E=>E&&E.requestPermission).map(E=>E.requestPermission());
+    const asks=[];
+    if(!body)for(const E of [window.DeviceMotionEvent,window.DeviceOrientationEvent])if(E&&E.requestPermission)asks.push(E.requestPermission());
     if((await Promise.all(asks)).some(r=>r!=='granted'))throw new Error('Motion access was denied. Close the tab, reopen it and tap Allow.');
-    addEventListener('devicemotion',onMotion); addEventListener('deviceorientation',onTilt);
+    if(!body){addEventListener('devicemotion',onMotion); addEventListener('deviceorientation',onTilt)}
+    else{removeEventListener('devicemotion',onMotion);removeEventListener('deviceorientation',onTilt)}
     if(!$('cam').srcObject){
       $('cam').srcObject=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}});
     }
     await $('cam').play();
+    if(body&&!pose){$('msg').textContent='Loading body tracking...';await loadPose()}
   }catch(err){$('msg').textContent='Could not start: '+err.message+' Open this page over https in Safari and allow camera and motion.';return}
   obs.forEach(o=>scene.remove(o.g)); obs=[];
   score=0;lives=3;speed=2.6;lane=0;action='';
-  $('menu').hidden=true; state='calib'; calibEnd=performance.now()+3500;
+  $('menu').hidden=true; state='calib'; calibEnd=performance.now()+(body?8000:3500);
+  f=null;samples=[];jumpUntil=duckUntil=0;hitZ=body?-2.7:-.5;side=0;
+  $('cam').style.transform=body?'scaleX(-1)':'';
+  camera.position.set(0,body?1:EYE,0);camera.rotation.set(0,0,0);
+  camera.fov=body&&innerWidth>innerHeight?43:66;camera.updateProjectionMatrix();
   try{navigator.wakeLock&&navigator.wakeLock.request('screen').catch(()=>{})}catch(e){}
 }
-$('play').onclick=()=>start(false); $('practice').onclick=()=>start(true);
+$('play').onclick=()=>start(true); $('hand').onclick=()=>start(false);
 
 function box(g,w,h,d,color,x,y){
   const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshLambertMaterial({color}));
@@ -101,7 +136,7 @@ function spawn(){
     if(Math.random()<.5)walls.splice(Math.floor(Math.random()*2),1);
     walls.forEach(l=>{box(g,LANE*.85,1.6,.3,0xff4b3e,l*LANE,.8);shadow(g,LANE*.85,l*LANE);o.blocked.push(l)});
   }
-  g.position.z=FAR; scene.add(g); obs.push(o);
+  g.position.z=FAR; o.v=speed; scene.add(g); obs.push(o);
 }
 
 function init(){
@@ -111,6 +146,8 @@ function init(){
   scene.add(new THREE.HemisphereLight(0xffffff,0x445066,1.1));
   const resize=()=>{renderer.setSize(innerWidth,innerHeight,false);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()};
   addEventListener('resize',resize);resize();
+  marker=new THREE.Mesh(new THREE.PlaneGeometry(.6,.3),new THREE.MeshBasicMaterial({color:0x35e08a,transparent:true,opacity:.7}));
+  marker.rotation.x=-Math.PI/2;scene.add(marker);
   requestAnimationFrame(loop);
 }
 function end(){
@@ -118,36 +155,40 @@ function end(){
   if(s>best){best=s;try{localStorage.setItem('rr-best',s)}catch(e){}}
   $('title').textContent='Game over';
   $('msg').textContent='You ran '+s+' m. Best: '+best+' m.';
-  $('play').textContent='Restart'; $('act').textContent=''; $('menu').hidden=false;
+  $('act').textContent=''; $('menu').hidden=false;
 }
 function loop(t){
   requestAnimationFrame(loop);
   const dt=Math.min((t-(last||t))/1000,.05); last=t;
   if(state==='menu'){renderer.render(scene,camera);return}
   const now=performance.now();
-  if(action&&now-actionStart>(action==='jump'?850:950))action='';
-  // lean with hysteresis
-  const d=roll/R;
-  if(d>11)lane=-1; else if(d<-11)lane=1; else if(Math.abs(d)<7)lane=0;
-  camera.position.x+=(lane*LANE-camera.position.x)*Math.min(1,dt*12);
-  const lift=action==='jump'?.3:action==='duck'?-.3:0;
-  camera.position.y+=(EYE+lift-camera.position.y)*Math.min(1,dt*10);
-  camera.rotation.set(pitch,yaw-yaw0,roll,'YXZ');
+  if(body)track(now);
+  else{
+    if(action&&now-actionStart>(action==='jump'?850:950))action='';
+    const d=roll/R; side=Math.abs(d)/18;
+    if(d>11)lane=-1; else if(d<-11)lane=1; else if(Math.abs(d)<7)lane=0;
+    camera.rotation.set(pitch,yaw-yaw0,roll,'YXZ'); // aim only; position is fixed
+  }
+  marker.position.set(lane*LANE,.01,body?hitZ:-1.8);
   $('lane').textContent=[-1,0,1].map(l=>l===lane?'●':'○').join(' ');
-  $('act').textContent=Math.abs(d)>30?'Edge of the track':action==='jump'?'Jump':action==='duck'?'Duck':'';
+  $('act').textContent=Math.abs(side)>1.7?'Edge of the track':action==='jump'?'Jump':action==='duck'?'Duck':'';
   if(state==='calib'){
     const left=Math.ceil((calibEnd-now)/1000);
-    $('act').textContent='Point at the far wall, stand still: '+left;
+    $('act').textContent=(body?'Stand in the middle, stay still: ':'Point at the far wall, stand still: ')+left;
     if(now>=calibEnd){
-      if(!gotMotion||!gotTilt){end();$('title').textContent='No motion data';$('msg').textContent='Your browser sent no sensor readings. Use Safari on the phone and allow Motion and Orientation.';return}
+      if(body){
+        if(samples.length<10){end();$('title').textContent='Body not seen';$('msg').textContent='Keep your shoulders and hips in view, with good light, and try again.';return}
+        base={};for(const k in samples[0])base[k]=samples.reduce((a,x)=>a+x[k],0)/samples.length;
+      }else if(!gotMotion||!gotTilt){end();$('title').textContent='No motion data';$('msg').textContent='Your browser sent no sensor readings. Use Safari on the phone and allow Motion and Orientation.';return}
       yaw0=yaw; action=''; state='run'; nextSpawn=1;
     }
+  }else if(body&&now-seen>600){$('act').textContent='Step back into view';
   }else{
     speed=Math.min(6,speed+dt*.04); score+=speed*dt; nextSpawn-=dt;
     if(nextSpawn<=0){spawn(); nextSpawn=2.1+Math.random()*1.2}
     for(let i=obs.length-1;i>=0;i--){
-      const o=obs[i]; o.g.position.z+=speed*dt;
-      if(!o.done&&o.g.position.z>=-.5){
+      const o=obs[i]; o.g.position.z+=o.v*dt;
+      if(!o.done&&o.g.position.z>=hitZ){
         o.done=true;
         const hit=o.blocked.includes(lane)||(o.need[lane]&&o.need[lane]!==action);
         if(hit){
@@ -155,7 +196,7 @@ function loop(t){
           if(!practice)lives--; o.g.visible=false;
         }
       }
-      if(o.g.position.z>.6){scene.remove(o.g);obs.splice(i,1)}
+      if(o.g.position.z>hitZ+1.1){scene.remove(o.g);obs.splice(i,1)}
     }
     if(lives<=0){end();return}
   }
