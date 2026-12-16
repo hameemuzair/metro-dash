@@ -15,22 +15,25 @@ canvas#g{position:fixed;inset:0}
 #card{max-width:440px;background:#14213d;border:3px solid #ffd60a;border-radius:20px;padding:22px}
 h1{font-size:40px;font-weight:900;color:#ffd60a}p{margin:10px 0;line-height:1.5}
 button{font:800 16px system-ui;border:0;border-radius:12px;padding:12px 18px;margin:5px;background:#ffd60a;color:#14213d;cursor:pointer}
+#v{position:fixed;width:2px;height:2px;opacity:.01;pointer-events:none}
+#pv{z-index:5}#menu.setup{align-items:flex-start;background:#14213d55;padding-top:calc(50px + env(safe-area-inset-top))}
+#hud button{margin:0;padding:6px 12px;font-size:14px}[hidden]{display:none!important}
 #msg{position:fixed;top:22%;width:100%;text-align:center;font:900 26px system-ui;text-shadow:0 2px 6px #000;pointer-events:none;padding:0 12px}
 </style></head><body>
 <canvas id="g"></canvas>
-<div id="hud"><span class="pill" id="sc"></span><span class="pill" id="pw"></span></div>
+<div id="hud"><span class="pill" id="sc"></span><span class="pill" id="pw" hidden></span><button id="pa" hidden>Pause</button><button id="tr" hidden></button></div>
 <div id="msg"></div>
 <div id="dbg"><b id="LEFT">LEFT</b><b id="RIGHT">RIGHT</b><b id="JUMP">JUMP</b><b id="CROUCH">CROUCH</b></div>
 <canvas id="pv" width="320" height="240" hidden></canvas>
 <div id="menu"><div id="card">
 <h1 id="ttl">Metro Dash</h1>
 <p id="txt">Stand 2–3 m from the camera so your head to knees are visible. Step or lean to change lanes, jump to jump, squat to slide. Clear the space around you first.</p>
-<button id="cam">Play with camera</button><button id="key">Play with keyboard</button>
+<button id="go" hidden>START GAME</button><button id="cam">Allow camera and set up</button><button id="key">Play with keyboard</button>
 <p style="font-size:13px;opacity:.8">Keys: arrows or WASD, P pause, C recalibrate. Camera mode: hold both hands above your head to restart.</p>
 </div></div>
-<video id="v" playsinline muted hidden></video>
+<video id="v" playsinline muted autoplay></video>
+<script>addEventListener("error",e=>{const t=document.getElementById("txt");t.textContent="A game file did not load. Check your internet and reload. "+(e.message||"");document.getElementById("menu").style.display="flex"},true)</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/pose.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 // DETECT-START
@@ -40,7 +43,7 @@ function makeDetector(){
   reset(){samples=[];base=null;s=null;lane=0;crouch=false;jumpArmed=crouchArmed=true},
   // lm: 33 landmarks, w/h: video size, t: ms
   update(lm,w,h,t){
-   const ok=i=>lm[i]&&lm[i].visibility>.5;
+   const ok=i=>lm&&lm[i]&&(lm[i].visibility??1)>.5;
    if(!lm||![11,12,23,24].every(ok))return{status:'lost',lane,crouch:false};
    const mid=(a,b)=>({x:(lm[a].x+lm[b].x)/2*w,y:(lm[a].y+lm[b].y)/2*h});
    const sh=mid(11,12),hp=mid(23,24);
@@ -132,7 +135,7 @@ function burst(p,c,n=8){for(let i=0;i<n;i++){const m=box(.14,.14,.14,c,p.x,p.y,p
 function start(){
  items.forEach(i=>S.remove(i.g));items=[];speed=11;dist=score=coins=0;next=30;fx={magnet:0,shield:0,double:0};lane=0;py=vy=slideT=0;hold=false;st='run';$('menu').style.display='none';
 }
-function over(){st='over';overAt=performance.now();beep(300,.6,'sawtooth',50,.2);burst(new THREE.Vector3(P.position.x,1.2,-3),0xff4d6d,25);
+function over(){st='over';$('cam').hidden=false;overAt=performance.now();beep(300,.6,'sawtooth',50,.2);burst(new THREE.Vector3(P.position.x,1.2,-3),0xff4d6d,25);
  const s=Math.floor(score);if(s>high){high=s;try{localStorage.setItem('metroHi',s)}catch(e){}}
  $('ttl').textContent='Game over';$('txt').textContent=`Score ${s}. Distance ${dist|0} m. Coins ${coins}. Best ${high}.`;
  $('cam').textContent=camMode?'Restart':'Play with camera';$('key').textContent=camMode?'Switch to keyboard':'Restart';$('menu').style.display='flex'}
@@ -149,46 +152,70 @@ onkeydown=e=>{const k=e.key.toLowerCase();
  else return;e.preventDefault()};
 
 const V=$('v'),pv=$('pv'),x2=pv.getContext('2d');
-function onPose(r){
- if(!camMode)return;
- const w=pv.width,h=pv.height,lm=r.poseLandmarks;
- x2.save();x2.translate(w,0);x2.scale(-1,1);x2.drawImage(r.image,0,0,w,h);
+const MP='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL='https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+let landmarker,setup=false,busy=false,cd=0;
+const say=t=>$('txt').textContent=t;
+const audio=()=>{AC=AC||new(window.AudioContext||window.webkitAudioContext)();AC.resume()};
+const limit=(p,what)=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no(new Error(what+' timed out')),45000))]);
+function begin(){setup=false;handsT=0;start();st='count';cd=5;$('go').hidden=true;$('menu').classList.remove('setup')}
+function onPose(lm){
+ const w=pv.width,h=pv.height=Math.round(w*V.videoHeight/V.videoWidth);
+ x2.save();x2.translate(w,0);x2.scale(-1,1);x2.drawImage(V,0,0,w,h);
  if(lm){x2.strokeStyle='#ffd60a';x2.lineWidth=3;for(const[a,b]of[[11,12],[11,23],[12,24],[23,24],[23,25],[24,26],[25,27],[26,28],[11,13],[13,15],[12,14],[14,16]]){x2.beginPath();x2.moveTo(lm[a].x*w,lm[a].y*h);x2.lineTo(lm[b].x*w,lm[b].y*h);x2.stroke()}}
  x2.restore();
  const o=det.update(lm,V.videoWidth,V.videoHeight,performance.now());
  tracked=o.status!=='lost';calibrating=o.status==='calibrating';
- $('msg').textContent=!tracked?'Step back so shoulders and hips are visible':calibrating?`Stand still… ${Math.round(o.progress*100)}%`:'';
+ if(setup){say(!tracked?'Prop the phone upright and step back until your shoulders and hips are visible.':calibrating?`Stand still. Calibrating ${Math.round(o.progress*100)}%`:'Body tracking works. Try a step, then press START GAME or raise both hands.');$('go').hidden=o.status!=='ok'}
  if(o.status!=='ok'){hold=false;return}
  lean=Math.max(-1,Math.min(1,o.dx));setLane(o.lane);if(o.jump)jump();
  if(o.crouch&&!hold)slide();hold=o.crouch;
  $('CROUCH').classList.toggle('on',hold);$('LEFT').classList.toggle('on',o.lane<0);$('RIGHT').classList.toggle('on',o.lane>0);
- if(st==='over'&&o.hands&&performance.now()-overAt>1500){handsT=handsT||performance.now();if(performance.now()-handsT>900){handsT=0;start()}}else handsT=0;
+ const wait=st==='over'?performance.now()-overAt>1500:setup;
+ if(wait&&o.hands){handsT=handsT||performance.now();if(performance.now()-handsT>900)begin()}else handsT=0;
 }
-let poseReady=false;
+let lastVideo=-1,lastDetect=0;
+function detect(t){
+ requestAnimationFrame(detect);
+ if(!camMode||V.currentTime===lastVideo||t-lastDetect<40)return;
+ lastVideo=V.currentTime;lastDetect=t;
+ try{onPose(landmarker.detectForVideo(V,t).landmarks[0])}catch(e){camMode=false;st=st==='run'?'pause':st;$('menu').style.display='flex';say('Body tracking stopped. Reload the page. '+e.message)}
+}
 async function startCamera(){
- $('txt').textContent='Starting camera and loading the pose model…';
+ if(busy)return;busy=true;$('cam').hidden=true;$('key').hidden=true;
  try{
   if(!navigator.mediaDevices)throw{name:'Insecure'};
-  V.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});
+  say('Waiting for camera permission. Tap Allow.');
+  V.muted=true;V.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});
   await V.play();
-  const pose=new Pose({locateFile:f=>'https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/'+f});
-  pose.setOptions({modelComplexity:0,smoothLandmarks:true,minDetectionConfidence:.5,minTrackingConfidence:.5});
-  pose.onResults(onPose);await pose.initialize();
-  camMode=poseReady=true;pv.hidden=false;det.reset();calibrating=true;start();
-  // one frame in flight at a time, so frames never queue up
-  (async function loop(){try{await pose.send({image:V})}catch(e){$('msg').textContent='Pose tracking stopped. Reload the page.';return}requestAnimationFrame(loop)})();
+  say('Loading body tracking. The first time can take a while.');
+  const{PoseLandmarker,FilesetResolver}=await limit(import(MP+'/vision_bundle.mjs'),'Tracking library');
+  const files=await limit(FilesetResolver.forVisionTasks(MP+'/wasm'),'Tracking engine');
+  const make=delegate=>limit(PoseLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL,delegate},runningMode:'VIDEO',numPoses:1}),'Pose model');
+  const ios=/iPhone|iPad/.test(navigator.userAgent);
+  landmarker=await make(ios?'CPU':'GPU').catch(()=>make('CPU'));
+  camMode=setup=calibrating=true;pv.hidden=false;$('key').hidden=false;det.reset();$('menu').classList.add('setup');
+  requestAnimationFrame(detect);
  }catch(e){
-  V.srcObject&&V.srcObject.getTracks().forEach(t=>t.stop());
-  $('txt').textContent={NotAllowedError:'Camera permission was blocked. Allow it in your browser’s site settings, then try again.',NotFoundError:'No camera was found. Connect one or play with the keyboard.',NotReadableError:'Another app is using the camera. Close it and try again.',Insecure:'The camera needs an https or localhost address.'}[e.name]||'The pose model did not load. Check your internet connection and try again.';
+  V.srcObject&&V.srcObject.getTracks().forEach(t=>t.stop());$('cam').hidden=false;$('key').hidden=false;
+  say({NotAllowedError:'Camera permission was blocked. Open this page in Safari or Chrome, allow the camera, then try again.',NotFoundError:'No camera was found.',NotReadableError:'Another app is using the camera. Close it and try again.',Insecure:'The camera needs an https address.'}[e.name]||'Body tracking did not load: '+e.message+'. Check your internet and try again.');
  }
+ busy=false;
 }
-$('cam').onclick=()=>{AC=AC||new AudioContext();AC.resume();poseReady?(V.srcObject.getTracks().forEach(t=>t.enabled=true),V.play(),camMode=true,pv.hidden=false,det.reset(),calibrating=true,start()):startCamera()};
-$('key').onclick=()=>{AC=AC||new AudioContext();AC.resume();camMode=false;tracked=true;calibrating=false;pv.hidden=true;$('msg').textContent='';if(V.srcObject){V.pause()}start();if(poseReady){V.srcObject.getTracks().forEach(t=>t.enabled=false)}};
-
+$('go').onclick=()=>{audio();begin()};
+$('cam').onclick=()=>{audio();if(!landmarker)return startCamera();V.srcObject.getTracks().forEach(t=>t.enabled=true);V.play();camMode=true;pv.hidden=false;begin()};
+$('key').onclick=()=>{audio();camMode=setup=false;tracked=true;calibrating=false;pv.hidden=true;if(V.srcObject)V.srcObject.getTracks().forEach(t=>t.enabled=false);$('go').hidden=true;$('menu').classList.remove('setup');start()};
+$('pa').onclick=()=>{st=st==='pause'?'run':'pause'};
+$('tr').onclick=()=>det.reset();
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&(st==='run'||st==='count'))st='pause'});
 let last=performance.now();
 function frame(t){
  requestAnimationFrame(frame);
  const dt=Math.min((t-last)/1000,.05);last=t;
+ if(st==='count'&&!(camMode&&(!tracked||calibrating))){cd-=dt;if(cd<=0)st='run'}
+ $('msg').textContent=setup||st==='over'?'':camMode&&!tracked?'Step back into view':camMode&&calibrating?'Stand still…':st==='count'?'Get into position: '+Math.ceil(cd):st==='pause'?'Paused':'';
+ $('pa').hidden=!['run','pause'].includes(st);$('pa').textContent=st==='pause'?'Resume':'Pause';
+ $('tr').hidden=!camMode;$('tr').textContent=!tracked?'Tracking lost':calibrating?'Calibrating':'Tracking OK ↻';
  const run=st==='run'&&!(camMode&&(!tracked||calibrating));
  if(run){
   clock+=dt;speed=Math.min(24,speed+dt*.18);const d=speed*dt;dist+=d;score+=d*(fx.double>0?2:1);next-=d;
