@@ -18,19 +18,20 @@ button{display:block;width:100%;padding:16px;margin-top:10px;border:0;border-rad
 button+button{background:var(--paper)}
 </style></head><body>
 <video id="cam" playsinline muted autoplay></video>
+<canvas id="xr" hidden></canvas>
 <canvas id="gl"></canvas>
 <div id="flash"></div>
 <div id="hud"><span id="score"></span><span id="lane"></span><span id="lives"></span></div>
 <div id="act"></div>
 <div id="menu">
 <h1 id="title">Room Runner</h1>
-<p id="msg"><b>Body tracking:</b> stand the phone at waist height with the back camera facing you, mirror the screen to a TV or laptop, and stand 2 to 3 m away with your shoulders and hips in view.</p>
-<p><b>Handheld:</b> no body tracking. Lean, hop and dip while holding the phone.</p>
-<p>Yellow: jump. Blue: duck. Red: change lane.</p>
+<p id="msg">Hold the phone upright at chest height in a clear, well lit room. Tap World tracking, move the phone slowly to scan, then stand still.</p>
+<p>Step sideways to change lane, hop to jump, dip to duck. The phone's movement is what counts. Yellow: jump. Blue: duck. Red: change lane.</p>
 <label>Jump and duck sensitivity <input id="sens" type="range" min="0.6" max="1.8" step="0.1" value="1"></label>
 <label><input id="prac" type="checkbox" style="width:auto"> Practice (no crashes)</label>
-<button id="play">Body tracking (phone on stand)</button><button id="hand">Handheld (motion sensors)</button>
+<button id="world">World tracking (handheld)</button><button id="play">Body tracking (phone on stand)</button><button id="hand">Basic handheld (no room tracking)</button>
 </div>
+<script async crossorigin="anonymous" data-preload-chunks="slam" src="https://cdn.jsdelivr.net/npm/@8thwall/engine-binary@1.0.0/dist/xr.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
 const $=id=>document.getElementById(id);
@@ -86,7 +87,66 @@ function track(now){
   action=now<jumpUntil?'jump':now<duckUntil?'duck':'';
   if(!action&&Math.abs(ds)<.08){base.s+=(f.s-base.s)*.02;base.h+=(f.h-base.h)*.02}
 }
+let world=false,xrOn=false,course,wCam,status='',baseY=EYE;
+function sizeXR(){$('xr').width=innerWidth*devicePixelRatio;$('xr').height=innerHeight*devicePixelRatio}
+async function startWorld(){
+  practice=$('prac').checked;
+  try{
+    const asks=[]; // iOS: ask directly from the tap
+    for(const E of [window.DeviceMotionEvent,window.DeviceOrientationEvent])if(E&&E.requestPermission)asks.push(E.requestPermission());
+    if((await Promise.all(asks)).some(r=>r!=='granted'))throw new Error('Motion access was denied.');
+    removeEventListener('devicemotion',onMotion);removeEventListener('deviceorientation',onTilt);
+    $('msg').textContent='Loading room tracking...';
+    if(!window.XR8)await new Promise((ok,no)=>{addEventListener('xrloaded',ok,{once:true});setTimeout(()=>no(new Error('Tracking engine did not load.')),20000)});
+    await XR8.loadChunk('slam');
+    if(!xrOn){
+      const v=$('cam'); if(v.srcObject&&v.srcObject.getTracks){v.srcObject.getTracks().forEach(t=>t.stop());v.srcObject=null}
+      $('xr').hidden=false;sizeXR();XR8.clearCameraPipelineModules();
+      await new Promise((ok,no)=>{
+        XR8.addCameraPipelineModules([XR8.GlTextureRenderer.pipelineModule(),XR8.Threejs.pipelineModule(),XR8.XrController.pipelineModule(),{
+          name:'runner',
+          onStart:()=>{const x=XR8.Threejs.xrScene();wCam=x.camera;course=new THREE.Group();
+            x.scene.add(course,new THREE.HemisphereLight(0xffffff,0x445066,1.1));
+            wCam.position.set(0,EYE,0);
+            XR8.XrController.updateCameraProjectionMatrix({origin:wCam.position,facing:wCam.quaternion});ok()},
+          onUpdate:({processCpuResult:r})=>{if(r.reality&&r.reality.trackingStatus)status=r.reality.trackingStatus},
+          onCameraStatusChange:e=>{if(e.status==='failed')no(new Error('Camera access failed.'))},
+          onException:no}]);
+        XR8.run({canvas:$('xr')});
+      });
+      xrOn=true;
+    }
+  }catch(err){$('msg').textContent='Could not start: '+(err&&err.message||err);return}
+  world=true;body=false;$('gl').hidden=$('cam').hidden=true;
+  reset(3500);
+}
+// The phone IS the player: its tracked position picks lane, jump and duck.
+// Obstacles live in "course", which is placed once per game and never moved.
+function readWorld(now){
+  course.updateMatrixWorld(true);
+  const p=course.worldToLocal(wCam.position.clone());
+  if(state!=='run'||status!=='NORMAL')return;
+  const dy=wCam.position.y-baseY,k=+$('sens').value;
+  side=p.x/LANE; hitZ=Math.max(-1.3,Math.min(.5,p.z-.3));
+  if(p.x>.4)lane=1; else if(p.x<-.4)lane=-1; else if(Math.abs(p.x)<.28)lane=0;
+  if(dy>.1/k)jumpUntil=now+500;
+  action=now<jumpUntil?'jump':dy<-(action==='duck'?.12:.18)/k?'duck':'';
+  if(!action&&Math.abs(dy)<.05)baseY+=dy*.01;
+}
+function placeCourse(){
+  const d=wCam.getWorldDirection(new THREE.Vector3());
+  baseY=wCam.position.y;
+  course.position.set(wCam.position.x,baseY-EYE,wCam.position.z);
+  course.rotation.set(0,Math.atan2(-d.x,-d.z),0);
+}
+function reset(wait){
+  obs.forEach(o=>o.g.parent&&o.g.parent.remove(o.g)); obs=[];
+  score=0;lives=3;speed=2.6;lane=0;action='';side=0;f=null;samples=[];jumpUntil=duckUntil=0;hitZ=-.3;
+  course.add(marker);$('menu').hidden=true;state='calib';calibEnd=performance.now()+wait;
+}
 async function start(useBody){
+  if(xrOn){XR8.stop();xrOn=false;$('cam').srcObject=null}
+  world=false;course=scene;$('xr').hidden=true;$('gl').hidden=$('cam').hidden=false;
   body=useBody; practice=$('prac').checked;
   try{
     // iOS: both requests must start directly from the tap
@@ -101,16 +161,14 @@ async function start(useBody){
     await $('cam').play();
     if(body&&!pose){$('msg').textContent='Loading body tracking...';await loadPose()}
   }catch(err){$('msg').textContent='Could not start: '+err.message+' Open this page over https in Safari and allow camera and motion.';return}
-  obs.forEach(o=>scene.remove(o.g)); obs=[];
-  score=0;lives=3;speed=2.6;lane=0;action='';
-  $('menu').hidden=true; state='calib'; calibEnd=performance.now()+(body?8000:3500);
+  reset(body?8000:3500);
   f=null;samples=[];jumpUntil=duckUntil=0;hitZ=body?-2.7:-.5;side=0;
   $('cam').style.transform=body?'scaleX(-1)':'';
   camera.position.set(0,body?1:EYE,0);camera.rotation.set(0,0,0);
   camera.fov=body&&innerWidth>innerHeight?43:66;camera.updateProjectionMatrix();
   try{navigator.wakeLock&&navigator.wakeLock.request('screen').catch(()=>{})}catch(e){}
 }
-$('play').onclick=()=>start(true); $('hand').onclick=()=>start(false);
+$('play').onclick=()=>start(true); $('hand').onclick=()=>start(false); $('world').onclick=startWorld;
 
 function box(g,w,h,d,color,x,y){
   const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshLambertMaterial({color}));
@@ -136,7 +194,7 @@ function spawn(){
     if(Math.random()<.5)walls.splice(Math.floor(Math.random()*2),1);
     walls.forEach(l=>{box(g,LANE*.85,1.6,.3,0xff4b3e,l*LANE,.8);shadow(g,LANE*.85,l*LANE);o.blocked.push(l)});
   }
-  g.position.z=FAR; o.v=speed; scene.add(g); obs.push(o);
+  g.position.z=FAR; o.v=speed; course.add(g); obs.push(o);
 }
 
 function init(){
@@ -147,7 +205,7 @@ function init(){
   const resize=()=>{renderer.setSize(innerWidth,innerHeight,false);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()};
   addEventListener('resize',resize);resize();
   marker=new THREE.Mesh(new THREE.PlaneGeometry(.6,.3),new THREE.MeshBasicMaterial({color:0x35e08a,transparent:true,opacity:.7}));
-  marker.rotation.x=-Math.PI/2;scene.add(marker);
+  marker.rotation.x=-Math.PI/2;scene.add(marker);course=scene;
   requestAnimationFrame(loop);
 }
 function end(){
@@ -160,28 +218,35 @@ function end(){
 function loop(t){
   requestAnimationFrame(loop);
   const dt=Math.min((t-(last||t))/1000,.05); last=t;
-  if(state==='menu'){renderer.render(scene,camera);return}
+  if(state==='menu'){if(!world)renderer.render(scene,camera);return}
   const now=performance.now();
-  if(body)track(now);
+  if(world)readWorld(now);
+  else if(body)track(now);
   else{
     if(action&&now-actionStart>(action==='jump'?850:950))action='';
     const d=roll/R; side=Math.abs(d)/18;
     if(d>11)lane=-1; else if(d<-11)lane=1; else if(Math.abs(d)<7)lane=0;
     camera.rotation.set(pitch,yaw-yaw0,roll,'YXZ'); // aim only; position is fixed
   }
-  marker.position.set(lane*LANE,.01,body?hitZ:-1.8);
+  marker.position.set(lane*LANE,.01,body?hitZ:world?-2.4:-2.4);
   $('lane').textContent=[-1,0,1].map(l=>l===lane?'●':'○').join(' ');
   $('act').textContent=Math.abs(side)>1.7?'Edge of the track':action==='jump'?'Jump':action==='duck'?'Duck':'';
   if(state==='calib'){
     const left=Math.ceil((calibEnd-now)/1000);
     $('act').textContent=(body?'Stand in the middle, stay still: ':'Point at the far wall, stand still: ')+left;
     if(now>=calibEnd){
+      if(world){
+        if(status!=='NORMAL'){$('act').textContent='Move the phone slowly to scan the room';calibEnd=now+1000;return}
+        if(Math.abs(wCam.getWorldDirection(new THREE.Vector3()).y)>.5){$('act').textContent='Point at the far wall';calibEnd=now+1000;return}
+        placeCourse();action='';state='run';nextSpawn=1;return;
+      }
       if(body){
         if(samples.length<10){end();$('title').textContent='Body not seen';$('msg').textContent='Keep your shoulders and hips in view, with good light, and try again.';return}
         base={};for(const k in samples[0])base[k]=samples.reduce((a,x)=>a+x[k],0)/samples.length;
       }else if(!gotMotion||!gotTilt){end();$('title').textContent='No motion data';$('msg').textContent='Your browser sent no sensor readings. Use Safari on the phone and allow Motion and Orientation.';return}
       yaw0=yaw; action=''; state='run'; nextSpawn=1;
     }
+  }else if(world&&status!=='NORMAL'){$('act').textContent='Tracking lost: move slowly';
   }else if(body&&now-seen>600){$('act').textContent='Step back into view';
   }else{
     speed=Math.min(6,speed+dt*.04); score+=speed*dt; nextSpawn-=dt;
@@ -196,13 +261,13 @@ function loop(t){
           if(!practice)lives--; o.g.visible=false;
         }
       }
-      if(o.g.position.z>hitZ+1.1){scene.remove(o.g);obs.splice(i,1)}
+      if(o.g.position.z>hitZ+1.1){o.g.parent&&o.g.parent.remove(o.g);obs.splice(i,1)}
     }
     if(lives<=0){end();return}
   }
   $('score').textContent=Math.floor(score)+' m';
   $('lives').textContent=practice?'Practice':'♥'.repeat(lives);
-  renderer.render(scene,camera);
+  if(!world)renderer.render(scene,camera);
 }
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&state!=='menu')end()});
 init();
