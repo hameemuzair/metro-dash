@@ -40,6 +40,8 @@ details{text-align:left;background:#ffffff12;border-radius:16px;padding:14px}sum
 @keyframes pulse{50%{transform:scale(1.03)}}
 @keyframes rise{from{opacity:0;transform:translateY(16px)}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important}}
+#scan{position:fixed;left:20px;right:20px;bottom:calc(env(safe-area-inset-bottom) + 24px);background:#0b1024d9;border-radius:18px;padding:16px;text-align:center}
+#track{height:8px;background:#fff3;border-radius:4px;overflow:hidden}#bar{height:100%;width:0;background:#35e08a}
 </style></head><body>
 <video id="cam" playsinline muted autoplay></video>
 <canvas id="xr" hidden></canvas>
@@ -47,6 +49,8 @@ details{text-align:left;background:#ffffff12;border-radius:16px;padding:14px}sum
 <div id="flash"></div>
 <div id="hud"><button class="ico" id="hudHome" aria-label="Home">⌂</button><div id="sbox"><small>SCORE</small><b id="score">0</b></div><button class="ico" id="pauseBtn" aria-label="Pause">❚❚</button><span id="lane"></span><span id="lives"></span></div>
 <div id="act"></div>
+<div id="scan" hidden><p id="scanmsg"></p><div id="track"><div id="bar"></div></div>
+<div id="err" hidden><button id="retry">Try again</button><button id="anyway">Play with estimated floor</button></div></div>
 <div id="pause" hidden><div class="card"><h2>PAUSED</h2><button id="resume">RESUME</button><button id="phome">HOME</button></div></div>
 <div id="menu"><div class="bg"><i></i></div><main>
 <h1 id="title">Room<br>Runner</h1>
@@ -57,7 +61,7 @@ details{text-align:left;background:#ffffff12;border-radius:16px;padding:14px}sum
 <p>Step sideways to change lane, hop to jump, dip to duck. The phone's movement is what counts. Yellow: jump. Blue: duck. Red: change lane.</p>
 <label>Jump and duck sensitivity <input id="sens" type="range" min="0.6" max="1.8" step="0.1" value="1"></label>
 <label><input id="prac" type="checkbox" style="width:auto"> Practice (no crashes)</label>
-<button id="play">Body tracking (phone on stand)</button><button id="hand">Basic handheld (no room tracking)</button>
+<button id="play">Body tracking: stand only, NO room tracking</button><button id="hand">Basic: NO room tracking, obstacles move with you</button>
 </details></main></div>
 <script async crossorigin="anonymous" data-preload-chunks="slam" src="https://cdn.jsdelivr.net/npm/@8thwall/engine-binary@1.0.0/dist/xr.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -108,7 +112,7 @@ function track(now){
   if(state==='calib'){if(calibEnd-now<1500)samples.push({...f});return}
   const dx=(f.x-base.x)/base.t,ds=(f.s-base.s)/base.t,dh=(f.h-base.h)/base.t,k=+$('sens').value;
   side=dx;
-  if(dx>.7)lane=-1; else if(dx<-.7)lane=1; else if(Math.abs(dx)<.45)lane=0;
+  if(dx>.7)lane=1; else if(dx<-.7)lane=-1; else if(Math.abs(dx)<.45)lane=0;
   if(ds<-.18/k&&dh<-.18/k)jumpUntil=now+600;   // shoulders AND hips rise
   const m=action==='duck'?.6:1;
   if(ds>.22*m/k&&dh>.14*m/k)duckUntil=now+250; // shoulders AND hips drop
@@ -124,7 +128,7 @@ function setPaused(on){
   if(state==='menu'||on===paused)return;
   const now=performance.now();paused=on;$('pause').hidden=!on;
   if(on){pausedAt=now;return}
-  const d=now-pausedAt;calibEnd+=d;jumpUntil+=d;duckUntil+=d;seen=now; // shift timers past the pause
+  const d=now-pausedAt;scanStart+=d;calibEnd+=d;jumpUntil+=d;duckUntil+=d;seen=now; // shift timers past the pause
   if(actionStart>pausedAt){action='';lockUntil=0}else{actionStart+=d;lockUntil+=d}
   if(!world){const q=$('cam').play();if(q)q.catch(()=>{})}
 }
@@ -136,12 +140,31 @@ function goHome(){
   if(xrOn){XR8.stop();xrOn=false}
   if(wake){wake.release().catch(()=>{});wake=null}
   world=false;course=scene;scene.add(marker);$('xr').hidden=true;$('gl').hidden=v.hidden=false;
-  document.body.classList.remove('playing');$('pause').hidden=$('tohome').hidden=true;
+  document.body.classList.remove('playing');$('pause').hidden=$('tohome').hidden=$('scan').hidden=true;
   $('act').textContent='';$('title').innerHTML=homeTitle;$('msg').textContent=homeMsg;$('menu').hidden=false;
   renderer.render(scene,camera);
 }
 $('pauseBtn').onclick=()=>setPaused(true);$('resume').onclick=()=>setPaused(false);
 $('hudHome').onclick=$('phome').onclick=$('tohome').onclick=goHome;
+let floorY=null,hits=[],scanAt=0,scanStart=0,failed=false,far=-12,lines=null;
+const SCAN='Scanning: aim at the floor ahead and move the phone slowly';
+function hit(x,y){try{return XR8.XrController.hitTest(x,y,['FEATURE_POINT'])[0]}catch(e){}}
+function beginScan(){floorY=null;hits=[];failed=false;scanStart=performance.now();$('err').hidden=true;$('bar').style.width=0;$('scanmsg').textContent=SCAN}
+function floorFound(y){floorY=y;$('scan').hidden=true;calibEnd=performance.now()+3000}
+// Floor = many tracked points at one height, well below the phone.
+function scanFloor(now){
+  $('scan').hidden=false;$('act').textContent='';
+  if(failed||now-scanAt<200)return; scanAt=now;
+  if(status==='NORMAL')for(const x of [.2,.35,.5,.65,.8])for(const y of [.6,.72,.84]){
+    const r=hit(x,y),d=r?wCam.position.y-r.position.y:0; if(d>.7&&d<2)hits.push(r.position.y)}
+  hits=hits.slice(-60);
+  const m=[...hits].sort((a,b)=>a-b)[hits.length>>1],good=hits.filter(v=>Math.abs(v-m)<.1).length;
+  $('bar').style.width=Math.min(100,good/24*100)+'%';
+  if(good>=24&&good>hits.length*.6)floorFound(m);
+  else if(now-scanStart>25000){failed=true;$('err').hidden=false;
+    $('scanmsg').textContent='Floor not detected. Use brighter light, aim at a patterned floor and move sideways slowly.'}
+}
+$('retry').onclick=beginScan;$('anyway').onclick=()=>floorFound(wCam.position.y-EYE);
 function sizeXR(){const c=$('xr'),w=Math.round(c.clientWidth*devicePixelRatio),h=Math.round(c.clientHeight*devicePixelRatio);
   if(w&&h&&(c.width!==w||c.height!==h)){c.width=w;c.height=h}}
 async function startWorld(){
@@ -193,11 +216,19 @@ function placeCourse(){
   baseY=wCam.position.y;
   course.position.set(wCam.position.x,baseY-EYE,wCam.position.z);
   course.rotation.set(0,Math.atan2(-d.x,-d.z),0);
+  course.position.y=floorY;
+  const ds=[];for(const x of [.35,.45,.5,.55,.65])for(const y of [.4,.48]){const r=hit(x,y);
+    if(r)ds.push((r.position.x-wCam.position.x)*d.x+(r.position.z-wCam.position.z)*d.z)}
+  ds.sort((a,b)=>a-b);far=-Math.max(5,Math.min(12,ds.length?ds[ds.length>>1]/Math.hypot(d.x,d.z):8));
+  if(lines&&lines.parent)lines.parent.remove(lines);
+  lines=new THREE.Group();course.add(lines);
+  for(const k of [-1.5,-.5,.5,1.5]){const l=new THREE.Mesh(new THREE.PlaneGeometry(.025,-far),new THREE.MeshBasicMaterial({color:0x6ee7ff,transparent:true,opacity:.45}));
+    l.rotation.x=-Math.PI/2;l.position.set(k*LANE,.003,far/2);lines.add(l)}
 }
 function reset(wait){
   obs.forEach(o=>o.g.parent&&o.g.parent.remove(o.g)); obs=[];
   score=0;lives=3;speed=2.6;lane=0;action='';side=0;f=null;samples=[];jumpUntil=duckUntil=0;hitZ=-.3;
-  course.add(marker);$('menu').hidden=true;passed=0;paused=false;$('score').textContent=0;$('pause').hidden=true;document.body.classList.add('playing');state='calib';calibEnd=performance.now()+wait;
+  course.add(marker);$('menu').hidden=true;beginScan();$('scan').hidden=true;if(lines&&lines.parent)lines.parent.remove(lines);passed=0;paused=false;$('score').textContent=0;$('pause').hidden=true;document.body.classList.add('playing');state='calib';calibEnd=performance.now()+wait;
 }
 async function start(useBody){
   if(xrOn){XR8.stop();xrOn=false;$('cam').srcObject=null}
@@ -218,7 +249,6 @@ async function start(useBody){
   }catch(err){$('msg').textContent='Could not start: '+err.message+' Open this page over https in Safari and allow camera and motion.';return}
   reset(body?8000:3500);
   f=null;samples=[];jumpUntil=duckUntil=0;hitZ=body?-2.7:-.5;side=0;
-  $('cam').style.transform=body?'scaleX(-1)':'';
   camera.position.set(0,body?1:EYE,0);camera.rotation.set(0,0,0);
   camera.fov=body&&innerWidth>innerHeight?43:66;camera.updateProjectionMatrix();
   try{navigator.wakeLock&&navigator.wakeLock.request('screen').then(l=>wake=l).catch(()=>{})}catch(e){}
@@ -249,7 +279,7 @@ function spawn(){
     if(Math.random()<.5)walls.splice(Math.floor(Math.random()*2),1);
     walls.forEach(l=>{box(g,LANE*.85,1.6,.3,0xff4b3e,l*LANE,.8);shadow(g,LANE*.85,l*LANE);o.blocked.push(l)});
   }
-  g.position.z=FAR; o.v=speed; course.add(g); obs.push(o);
+  g.position.z=world?far:FAR; o.v=speed; course.add(g); obs.push(o);
 }
 
 function init(){
@@ -266,7 +296,7 @@ function init(){
 function end(){
   state='menu'; const s=Math.floor(score);
   if(s>best){best=s;try{localStorage.setItem('rr-best',s)}catch(e){}}
-  paused=false;document.body.classList.remove('playing');$('pause').hidden=true;$('tohome').hidden=false;
+  paused=false;document.body.classList.remove('playing');$('pause').hidden=$('scan').hidden=true;$('tohome').hidden=false;
   if(passed>bestPassed){bestPassed=passed;try{localStorage.setItem('rr-best-passed',passed)}catch(e){}}
   $('title').textContent='Game over';
   $('msg').textContent='Score '+passed+'. Best '+bestPassed+'. You ran '+s+' m.';
@@ -291,6 +321,7 @@ function loop(t){
   $('lane').textContent=[-1,0,1].map(l=>l===lane?'●':'○').join(' ');
   $('act').textContent=Math.abs(side)>1.7?'Edge of the track':action==='jump'?'Jump':action==='duck'?'Duck':'';
   if(state==='calib'){
+    if(world&&floorY===null){scanFloor(now);return}
     const left=Math.ceil((calibEnd-now)/1000);
     $('act').textContent=(body?'Stand in the middle, stay still: ':'Point at the far wall, stand still: ')+left;
     if(now>=calibEnd){
